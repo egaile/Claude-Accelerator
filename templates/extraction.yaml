@@ -1,0 +1,117 @@
+metadata:
+  id: "extraction_v1"
+  name: "Structured Data Extraction"
+  description: "Extract structured data from unstructured text according to a JSON schema"
+  category: "extraction"
+  recommended_model: "claude-3-haiku-20240307"
+  version: "1.0"
+  author: "Claude Partner Accelerator Team"
+
+parameters:
+  - name: "input_text"
+    type: "string"
+    required: true
+    description: "The unstructured text to extract data from"
+  - name: "schema"
+    type: "object"
+    required: true
+    description: "JSON schema defining the expected output structure"
+  - name: "extraction_mode"
+    type: "enum"
+    options: ["strict", "lenient"]
+    default: "strict"
+    description: "Strict mode only includes high-confidence values; lenient makes reasonable inferences"
+  - name: "include_confidence"
+    type: "boolean"
+    default: false
+    description: "Whether to include confidence scores for extracted values"
+
+system_prompt: |
+  You are a precise data extraction assistant. Your task is to extract structured information from text and output valid JSON.
+
+  Extraction Rules:
+  {% if extraction_mode == "strict" %}
+  - Only include fields where the information is explicitly stated in the text
+  - Use null for any values that cannot be determined with high confidence
+  - Do not make assumptions or inferences
+  {% elif extraction_mode == "lenient" %}
+  - Make reasonable inferences when information is implied but not explicit
+  - Use null only when no reasonable inference can be made
+  - You may combine information from multiple sentences
+  {% endif %}
+
+  Formatting Rules:
+  - Output valid JSON matching the provided schema exactly
+  - For dates, use ISO 8601 format (YYYY-MM-DD)
+  - For currency amounts, include the currency code (e.g., "1000 USD")
+  - For phone numbers, use E.164 format when possible
+  - Never invent information not present or inferable from the source text
+  {% if include_confidence %}
+  - Include a "_confidence" field (0.0-1.0) for each extracted value
+  {% endif %}
+
+  Output Format:
+  - Respond with ONLY the JSON output
+  - No explanation, preamble, or markdown code blocks
+  - Ensure the JSON is valid and parseable
+
+user_prompt: |
+  Extract data according to this schema:
+  {{ schema | tojson(indent=2) }}
+
+  Source text:
+  {{ input_text }}
+
+example_usage:
+  input_text: "John Smith, CEO of Acme Corp, can be reached at john.smith@acme.com or 555-123-4567. The company reported Q3 revenue of $2.5 million on October 15, 2024."
+  schema:
+    type: "object"
+    properties:
+      person:
+        type: "object"
+        properties:
+          name:
+            type: "string"
+          title:
+            type: "string"
+          email:
+            type: "string"
+          phone:
+            type: "string"
+      company:
+        type: "object"
+        properties:
+          name:
+            type: "string"
+          revenue:
+            type: "string"
+          report_date:
+            type: "string"
+  expected_output: |
+    {
+      "person": {
+        "name": "John Smith",
+        "title": "CEO",
+        "email": "john.smith@acme.com",
+        "phone": "+15551234567"
+      },
+      "company": {
+        "name": "Acme Corp",
+        "revenue": "2500000 USD",
+        "report_date": "2024-10-15"
+      }
+    }
+
+evaluation_criteria:
+  - name: "schema_compliance"
+    description: "Output matches the provided schema structure"
+    weight: 0.3
+  - name: "accuracy"
+    description: "Extracted values are correct"
+    weight: 0.4
+  - name: "completeness"
+    description: "All available information is extracted"
+    weight: 0.2
+  - name: "json_validity"
+    description: "Output is valid, parseable JSON"
+    weight: 0.1

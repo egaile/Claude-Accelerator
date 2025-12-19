@@ -1,0 +1,44 @@
+# Claude Partner Accelerator - Terraform Variables Example
+# Copy to terraform.tfvars and fill in your values
+
+# Required
+anthropic_api_key = "sk-ant-api03-..."
+
+# Project Configuration
+project_name = "claude-partner-accelerator"
+environment  = "dev"  # dev, staging, or prod
+aws_region   = "us-east-1"
+
+# Networking
+vpc_cidr           = "10.0.0.0/16"
+availability_zones = ["us-east-1a", "us-east-1b"]
+
+# ECS Configuration
+api_cpu           = 256
+api_memory        = 512
+api_desired_count = 1
+
+dashboard_cpu           = 256
+dashboard_memory        = 512
+dashboard_desired_count = 1
+
+# Database
+db_instance_class    = "db.t3.micro"
+db_allocated_storage = 20
+db_name              = "accelerator"
+db_username          = "cpa_admin"
+db_multi_az          = false
+
+# Auto Scaling
+api_min_capacity           = 1
+api_max_capacity           = 4
+api_target_cpu_utilization = 70
+
+# Optional Features
+enable_bedrock = false
+
+# Additional Tags
+tags = {
+  Team    = "Platform"
+  Project = "Claude Partner Accelerator"
+}

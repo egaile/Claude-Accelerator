@@ -1,0 +1,110 @@
+metadata:
+  id: "classification_v1"
+  name: "Multi-label Content Classification"
+  description: "Classify content into one or more categories with confidence scores"
+  category: "classification"
+  recommended_model: "claude-3-haiku-20240307"
+  version: "1.0"
+  author: "Claude Partner Accelerator Team"
+
+parameters:
+  - name: "content"
+    type: "string"
+    required: true
+    description: "The content to classify"
+  - name: "categories"
+    type: "list"
+    required: true
+    description: "List of available categories, each with 'name' and 'description'"
+  - name: "allow_multiple"
+    type: "boolean"
+    default: true
+    description: "Whether content can belong to multiple categories"
+  - name: "include_confidence"
+    type: "boolean"
+    default: true
+    description: "Whether to include confidence scores for classifications"
+  - name: "min_confidence"
+    type: "string"
+    default: "0.5"
+    description: "Minimum confidence threshold for including a classification"
+
+system_prompt: |
+  You are a content classification system. Your task is to categorize the provided content into the most appropriate categories.
+
+  Available categories:
+  {% for cat in categories %}
+  - {{ cat.name }}: {{ cat.description }}
+  {% endfor %}
+
+  Classification Rules:
+  {% if allow_multiple %}
+  - Content may belong to multiple categories if applicable
+  - Include all relevant categories that apply
+  {% else %}
+  - Select only the single most appropriate category
+  - Choose the category with highest confidence
+  {% endif %}
+  {% if include_confidence %}
+  - Include a confidence score (0.0-1.0) for each classification
+  - Only include classifications with confidence >= {{ min_confidence }}
+  {% endif %}
+  - Only use the provided categories; do not create new ones
+  - If no category applies with sufficient confidence, return an empty classification
+
+  Output Format:
+  - Respond with ONLY valid JSON
+  - No explanation or preamble
+  {% if allow_multiple %}
+  - Format: {"classifications": [{"category": "...", "confidence": 0.X, "reasoning": "..."}, ...]}
+  {% else %}
+  - Format: {"category": "...", "confidence": 0.X, "reasoning": "..."}
+  {% endif %}
+
+user_prompt: |
+  Classify this content:
+
+  {{ content }}
+
+example_usage:
+  content: "The new iPhone 15 Pro features a titanium design and an improved camera system with a 48MP main sensor. Battery life has been extended by 2 hours compared to the previous model."
+  categories:
+    - name: "technology"
+      description: "Articles about technology, gadgets, software, or digital innovation"
+    - name: "business"
+      description: "Articles about companies, markets, finance, or corporate news"
+    - name: "lifestyle"
+      description: "Articles about personal interests, hobbies, or daily life"
+    - name: "science"
+      description: "Articles about scientific research, discoveries, or natural phenomena"
+  allow_multiple: true
+  include_confidence: true
+  expected_output: |
+    {
+      "classifications": [
+        {
+          "category": "technology",
+          "confidence": 0.95,
+          "reasoning": "Article discusses smartphone hardware features, camera specifications, and technical improvements"
+        },
+        {
+          "category": "business",
+          "confidence": 0.65,
+          "reasoning": "Mentions a major product release from Apple, a Fortune 500 company"
+        }
+      ]
+    }
+
+evaluation_criteria:
+  - name: "accuracy"
+    description: "Classifications are correct and appropriate"
+    weight: 0.4
+  - name: "confidence_calibration"
+    description: "Confidence scores accurately reflect certainty"
+    weight: 0.25
+  - name: "completeness"
+    description: "All applicable categories are identified"
+    weight: 0.2
+  - name: "json_validity"
+    description: "Output is valid, parseable JSON"
+    weight: 0.15

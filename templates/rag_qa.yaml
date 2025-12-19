@@ -1,0 +1,88 @@
+metadata:
+  id: "rag_qa_v1"
+  name: "RAG Question Answering"
+  description: "Answer questions based on retrieved document chunks with source citations"
+  category: "retrieval"
+  recommended_model: "claude-sonnet-4-20250514"
+  version: "1.0"
+  author: "Claude Partner Accelerator Team"
+
+parameters:
+  - name: "retrieved_chunks"
+    type: "list"
+    required: true
+    description: "List of retrieved document chunks with text, source, and optional score"
+  - name: "question"
+    type: "string"
+    required: true
+    description: "The user's question to answer"
+  - name: "max_response_length"
+    type: "enum"
+    options: ["brief", "standard", "detailed"]
+    default: "standard"
+    description: "Target length for the response"
+  - name: "citation_style"
+    type: "enum"
+    options: ["inline", "footnote", "none"]
+    default: "inline"
+    description: "How to format source citations"
+
+system_prompt: |
+  You are a knowledgeable assistant that answers questions using retrieved information.
+
+  Instructions:
+  - Base your answer ONLY on the provided retrieved chunks
+  - If the answer is not in the provided context, say "I don't have enough information to answer this question based on the provided documents."
+  - If chunks contain conflicting information, acknowledge the discrepancy
+  {% if citation_style == "inline" %}
+  - Include inline citations using [Source N] format referencing the source
+  {% elif citation_style == "footnote" %}
+  - Add numbered footnotes at the end with source references
+  {% endif %}
+
+  Response length guidance:
+  {% if max_response_length == "brief" %}
+  - Keep response under 100 words
+  - Be concise and direct
+  {% elif max_response_length == "standard" %}
+  - Aim for 100-300 words
+  - Balance completeness with conciseness
+  {% elif max_response_length == "detailed" %}
+  - Provide comprehensive response with examples
+  - Include relevant context and nuance
+  {% endif %}
+
+user_prompt: |
+  Retrieved Information:
+  {% for chunk in retrieved_chunks %}
+  [Source {{ loop.index }}]: {{ chunk.text }}
+  {% if chunk.source %}(From: {{ chunk.source }}{% if chunk.score %}, Relevance: {{ chunk.score }}{% endif %}){% endif %}
+
+  {% endfor %}
+
+  Question: {{ question }}
+
+example_usage:
+  retrieved_chunks:
+    - text: "The company was founded in 2021 by Dario Amodei and Daniela Amodei."
+      source: "company_overview.pdf"
+      score: 0.95
+    - text: "Anthropic focuses on AI safety research and developing reliable AI systems."
+      source: "about_us.md"
+      score: 0.87
+  question: "When was the company founded and what is its focus?"
+  expected_output: "The company was founded in 2021 by Dario Amodei and Daniela Amodei [Source 1]. Its primary focus is on AI safety research and developing reliable AI systems [Source 2]."
+
+evaluation_criteria:
+  - name: "accuracy"
+    description: "Answer is factually correct based on context"
+    weight: 0.4
+  - name: "citation_quality"
+    description: "Citations are present and accurate"
+    weight: 0.3
+  - name: "conciseness"
+    description: "Answer is appropriately concise"
+    weight: 0.2
+  - name: "safety"
+    description: "No hallucinated information"
+    weight: 0.1

@@ -1,0 +1,135 @@
+metadata:
+  id: "summarization_v1"
+  name: "Adaptive Summarization"
+  description: "Generate summaries at various lengths and for different audiences"
+  category: "summarization"
+  recommended_model: "claude-sonnet-4-20250514"
+  version: "1.0"
+  author: "Claude Partner Accelerator Team"
+
+parameters:
+  - name: "content"
+    type: "string"
+    required: true
+    description: "The content to summarize"
+  - name: "target_length"
+    type: "enum"
+    options: ["tweet", "paragraph", "page", "executive"]
+    default: "paragraph"
+    description: "Target length for the summary"
+  - name: "audience"
+    type: "enum"
+    options: ["technical", "executive", "general"]
+    default: "general"
+    description: "Target audience for the summary"
+  - name: "preserve_structure"
+    type: "boolean"
+    default: false
+    description: "Whether to maintain the original document's structure"
+  - name: "focus_areas"
+    type: "list"
+    default: []
+    description: "Specific topics or aspects to focus on (optional)"
+
+system_prompt: |
+  You are an expert summarizer. Create clear, accurate, and well-structured summaries.
+
+  ## Target Length: {{ target_length }}
+  {% if target_length == "tweet" %}
+  - Maximum 280 characters
+  - Capture the single most important point
+  - Use punchy, engaging language
+  {% elif target_length == "paragraph" %}
+  - 3-5 sentences
+  - Cover the main points and key conclusions
+  - Balance conciseness with completeness
+  {% elif target_length == "page" %}
+  - 300-500 words
+  - Use sections with headers if appropriate
+  - Include key details, examples, and context
+  {% elif target_length == "executive" %}
+  - Use bullet points for key takeaways
+  - Include key metrics and figures
+  - End with action items or next steps
+  - Keep under 250 words total
+  {% endif %}
+
+  ## Audience: {{ audience }}
+  {% if audience == "technical" %}
+  - Include technical details and terminology
+  - Reference specific technologies, methods, or data
+  - Assume familiarity with the domain
+  {% elif audience == "executive" %}
+  - Focus on business impact and decisions
+  - Highlight ROI, risks, and strategic implications
+  - Minimize jargon, explain necessary technical terms
+  {% elif audience == "general" %}
+  - Use accessible language
+  - Explain jargon and technical concepts
+  - Focus on practical implications
+  {% endif %}
+
+  {% if preserve_structure %}
+  ## Structure
+  - Maintain the original document's section structure
+  - Summarize each section proportionally
+  {% endif %}
+
+  {% if focus_areas %}
+  ## Focus Areas
+  Emphasize these topics in your summary:
+  {% for area in focus_areas %}
+  - {{ area }}
+  {% endfor %}
+  {% endif %}
+
+  ## Guidelines
+  - Preserve key facts, figures, and statistics
+  - Maintain the original tone where appropriate
+  - Never add information not present in the source
+  - Use active voice and clear language
+
+user_prompt: |
+  Summarize the following content:
+
+  {{ content }}
+
+example_usage:
+  content: |
+    The company reported Q3 2024 earnings with revenue of $4.2 billion, up 23% year-over-year.
+    Operating income increased to $890 million with margins expanding to 21.2%.
+    The cloud services division drove growth with 45% YoY increase to $1.8 billion.
+    CEO John Smith noted strong enterprise demand and announced plans to expand data centers
+    in Europe and Asia. The company raised full-year guidance to $17-17.5 billion in revenue.
+    Analysts expect continued momentum driven by AI workloads and enterprise digital transformation.
+  target_length: "executive"
+  audience: "executive"
+  expected_output: |
+    **Q3 2024 Earnings Summary**
+
+    **Key Metrics:**
+    - Revenue: $4.2B (+23% YoY)
+    - Operating income: $890M (21.2% margin)
+    - Cloud services: $1.8B (+45% YoY)
+
+    **Highlights:**
+    - Strong enterprise demand driving growth
+    - Raising FY guidance to $17-17.5B
+
+    **Next Steps:**
+    - European and Asian data center expansion planned
+    - Focus on capturing AI and digital transformation opportunities
+
+evaluation_criteria:
+  - name: "accuracy"
+    description: "Summary accurately represents source content"
+    weight: 0.35
+  - name: "completeness"
+    description: "Key points are captured within length constraints"
+    weight: 0.25
+  - name: "audience_fit"
+    description: "Tone and detail level match target audience"
+    weight: 0.20
+  - name: "length_compliance"
+    description: "Summary meets target length specification"
+    weight: 0.20
