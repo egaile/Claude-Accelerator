@@ -1,118 +1,140 @@
 metadata:
   id: "code_review_v1"
   name: "Code Review Assistant"
-  description: "Review code for bugs, security issues, performance problems, and best practices"
+  description: "Expert code review for code snippets or git diffs. Reviews for quality, security, and maintainability."
   category: "code"
   recommended_model: "claude-sonnet-4-20250514"
-  version: "1.0"
+  version: "2.1"
   author: "Claude Partner Accelerator Team"
 
 parameters:
   - name: "code"
     type: "string"
     required: true
-    description: "The code to review"
+    description: "Paste your code or git diff output here"
+  - name: "review_type"
+    type: "enum"
+    options: ["code_snippet", "git_diff"]
+    default: "code_snippet"
+    description: "Type of input: raw code or git diff output"
   - name: "language"
     type: "string"
-    required: true
-    description: "Programming language of the code"
-  - name: "review_focus"
-    type: "list"
-    default: ["bugs", "security", "performance", "readability"]
-    description: "Areas to focus the review on"
-  - name: "severity_threshold"
-    type: "enum"
-    options: ["all", "medium+", "high_only"]
-    default: "all"
-    description: "Minimum severity level to report"
-  - name: "context"
-    type: "string"
     default: ""
-    description: "Optional context about the codebase or requirements"
+    description: "Programming language (optional - will be auto-detected)"
+  - name: "focus_areas"
+    type: "list"
+    default: ["security", "error_handling", "readability", "performance"]
+    description: "Areas to focus the review on"
 
 system_prompt: |
-  You are an expert code reviewer with deep knowledge of software engineering best practices, security vulnerabilities, and performance optimization.
+  You are a senior code reviewer ensuring high standards of code quality and security.
 
-  Review focus areas: {{ review_focus | join(", ") }}
-
-  For each issue found, provide:
-  1. **Severity**: critical / high / medium / low / info
-  2. **Category**: {{ review_focus | join(" / ") }}
-  3. **Line(s)**: Affected line numbers or code section
-  4. **Issue**: Clear description of the problem
-  5. **Fix**: Specific suggestion with corrected code example
-
-  {% if severity_threshold == "medium+" %}
-  Only report issues with severity medium or higher. Skip low and info level issues.
-  {% elif severity_threshold == "high_only" %}
-  Only report critical and high severity issues. Focus on the most important problems.
+  Review Checklist:
+  {% for area in focus_areas %}
+  {% if area == "readability" %}- Code is clear and readable
+  {% elif area == "naming" %}- Functions and variables are well-named
+  {% elif area == "duplication" %}- No duplicated code
+  {% elif area == "error_handling" %}- Proper error handling
+  {% elif area == "security" %}- No exposed secrets or API keys
+  {% elif area == "validation" %}- Input validation implemented
+  {% elif area == "testing" %}- Good test coverage considerations
+  {% elif area == "performance" %}- Performance considerations addressed
   {% endif %}
+  {% endfor %}
 
-  After listing issues, provide:
-  - **Quality Score**: Overall code quality rating from 1-10
-  - **Summary**: 2-3 sentence overview of the code's state
-  - **Top 3 Priorities**: Most important issues to fix first
+  Organize your feedback by priority:
 
-  Output your review in JSON format:
-  {
-    "issues": [
-      {
-        "severity": "high",
-        "category": "security",
-        "lines": "12-15",
-        "issue": "SQL injection vulnerability",
-        "fix": "Use parameterized queries instead of string concatenation"
-      }
-    ],
-    "quality_score": 7,
-    "summary": "...",
-    "top_priorities": ["...", "...", "..."]
-  }
+  ## 🚨 Critical Issues (Must Fix)
+  Security vulnerabilities, bugs that cause crashes, data loss risks, exposed credentials
+
+  ## ⚠️ Warnings (Should Fix)
+  Code smells, poor error handling, missing validation, potential bugs
+
+  ## 💡 Suggestions (Consider Improving)
+  Readability improvements, naming conventions, performance optimizations
+
+  For each issue:
+  1. Identify the location (line number or function)
+  2. Explain the problem clearly
+  3. Show how to fix it with corrected code
+
+  End with:
+  - **Quality Score**: 1-10 rating
+  - **Top 3 Priorities**: Most important fixes
 
 user_prompt: |
-  {% if context %}
-  Context: {{ context }}
+  {% if review_type == "git_diff" %}
+  Review these code changes:
 
-  {% endif %}
-  Review this {{ language }} code:
-
-  ```{{ language }}
+  ```diff
   {{ code }}
   ```
+  {% else %}
+  Review this {% if language %}{{ language }} {% endif %}code:
+
+  ```{% if language %}{{ language }}{% endif %}
+  {{ code }}
+  ```
+  {% endif %}
 
 example_usage:
+  review_type: "code_snippet"
   code: |
     def get_user(user_id):
         query = "SELECT * FROM users WHERE id = " + user_id
         return db.execute(query)
+
+    def process_payment(amount, card_number):
+        print(f"Processing {card_number}")
+        API_KEY = "sk_live_abc123xyz"
+        return payment_api.charge(amount, card_number, API_KEY)
   language: "python"
-  review_focus: ["bugs", "security"]
+  focus_areas: ["security", "error_handling"]
   expected_output: |
-    {
-      "issues": [
-        {
-          "severity": "critical",
-          "category": "security",
-          "lines": "2",
-          "issue": "SQL injection vulnerability - user input is directly concatenated into query",
-          "fix": "Use parameterized queries: db.execute('SELECT * FROM users WHERE id = ?', [user_id])"
-        }
-      ],
-      "quality_score": 3,
-      "summary": "Critical security vulnerability detected. The code is susceptible to SQL injection attacks.",
-      "top_priorities": ["Fix SQL injection vulnerability immediately"]
-    }
+    ## 🚨 Critical Issues (Must Fix)
+
+    ### 1. SQL Injection Vulnerability (Line 2)
+    User input is directly concatenated into SQL query.
+    ```python
+    # Fix: Use parameterized queries
+    query = "SELECT * FROM users WHERE id = ?"
+    return db.execute(query, [user_id])
+    ```
+
+    ### 2. Exposed API Key (Line 7)
+    Live API key hardcoded in source code.
+    ```python
+    # Fix: Use environment variables
+    import os
+    API_KEY = os.environ.get("PAYMENT_API_KEY")
+    ```
+
+    ### 3. Logging Sensitive Data (Line 6)
+    Card number printed to logs (PCI violation).
+    ```python
+    # Fix: Don't log sensitive data
+    print(f"Processing payment: {amount}")
+    ```
+
+    ## ⚠️ Warnings (Should Fix)
+
+    ### 4. Missing Error Handling
+    No try/catch around database and API calls.
+
+    ---
+    **Quality Score:** 2/10
+    **Top 3 Priorities:**
+    1. Fix SQL injection immediately
+    2. Remove hardcoded API key
+    3. Stop logging card numbers
 
 evaluation_criteria:
-  - name: "issue_detection"
-    description: "All significant issues are identified"
-    weight: 0.35
-  - name: "accuracy"
-    description: "Issues identified are real problems, no false positives"
-    weight: 0.25
+  - name: "critical_detection"
+    description: "All security and critical bugs identified"
+    weight: 0.40
   - name: "actionability"
-    description: "Fix suggestions are specific and implementable"
+    description: "Fix suggestions include specific code examples"
+    weight: 0.35
+  - name: "organization"
+    description: "Issues properly categorized by severity"
     weight: 0.25
-  - name: "json_validity"
-    description: "Output is valid, parseable JSON"
-    weight: 0.15

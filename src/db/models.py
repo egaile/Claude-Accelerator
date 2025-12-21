@@ -128,14 +128,27 @@ _SessionLocal = None
 
 
 def get_engine():
-    """Get or create database engine."""
+    """Get or create database engine with connection pooling."""
     global _engine
     if _engine is None:
         settings = get_settings()
+        is_sqlite = "sqlite" in settings.database_url
+
+        # Configure connection pooling for non-SQLite databases
+        pool_kwargs = {}
+        if not is_sqlite:
+            pool_kwargs = {
+                "pool_size": 20,
+                "max_overflow": 10,
+                "pool_pre_ping": True,  # Test connections before use
+                "pool_recycle": 3600,  # Recycle connections after 1 hour
+            }
+
         _engine = create_engine(
             settings.database_url,
             echo=settings.debug,
-            connect_args={"check_same_thread": False} if "sqlite" in settings.database_url else {},
+            connect_args={"check_same_thread": False} if is_sqlite else {},
+            **pool_kwargs,
         )
     return _engine
 

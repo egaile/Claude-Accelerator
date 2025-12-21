@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from typing import Any, AsyncIterator, Dict, Iterator, List, Optional
 
@@ -10,6 +11,11 @@ from anthropic import AsyncAnthropic
 
 from src.config import get_settings
 from src.core.models import CostEstimate, TokenUsage
+
+logger = logging.getLogger(__name__)
+
+# API timeout in seconds
+API_TIMEOUT = 120.0
 
 
 class AnthropicClient:
@@ -30,8 +36,8 @@ class AnthropicClient:
                 "Set ANTHROPIC_API_KEY environment variable or pass api_key parameter."
             )
 
-        self._client = anthropic.Anthropic(api_key=self._api_key)
-        self._async_client = AsyncAnthropic(api_key=self._api_key)
+        self._client = anthropic.Anthropic(api_key=self._api_key, timeout=API_TIMEOUT)
+        self._async_client = AsyncAnthropic(api_key=self._api_key, timeout=API_TIMEOUT)
 
     def complete(
         self,

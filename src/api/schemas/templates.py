@@ -144,3 +144,131 @@ class TemplateRenderResponse(BaseModel):
     parameters_used: dict[str, Any] = Field(
         description="Parameters used (including defaults)"
     )
+
+
+class TemplateParameterInput(BaseModel):
+    """Input schema for template parameters."""
+
+    name: str = Field(description="Parameter name (used in template)")
+    type: str = Field(
+        default="string",
+        description="Parameter type: string, list, object, boolean, enum",
+    )
+    required: bool = Field(default=True, description="Whether parameter is required")
+    default: Optional[Any] = Field(default=None, description="Default value")
+    description: Optional[str] = Field(default=None, description="Parameter description")
+    options: Optional[list[str]] = Field(
+        default=None, description="Options for enum type"
+    )
+
+
+class TemplateCreateRequest(BaseModel):
+    """Request body for POST /v1/templates (create template)."""
+
+    id: str = Field(
+        description="Unique template identifier (e.g., 'my_template_v1')",
+        pattern=r"^[a-z][a-z0-9_]*$",
+    )
+    name: str = Field(description="Display name for the template")
+    description: Optional[str] = Field(default=None, description="Template description")
+    category: str = Field(
+        default="custom", description="Template category (e.g., 'extraction', 'classification')"
+    )
+    recommended_model: str = Field(
+        default="claude-sonnet-4-20250514",
+        description="Recommended model for this template",
+    )
+    version: str = Field(default="1.0", description="Template version")
+    parameters: list[TemplateParameterInput] = Field(
+        default_factory=list, description="Template parameters"
+    )
+    system_prompt: str = Field(description="System prompt (Jinja2 template)")
+    user_prompt: str = Field(description="User prompt (Jinja2 template)")
+    example_usage: Optional[dict[str, Any]] = Field(
+        default=None, description="Example usage with sample values"
+    )
+
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "id": "sentiment_analysis_v1",
+                    "name": "Sentiment Analysis",
+                    "description": "Analyze the sentiment of text",
+                    "category": "classification",
+                    "recommended_model": "claude-3-haiku-20240307",
+                    "parameters": [
+                        {
+                            "name": "text",
+                            "type": "string",
+                            "required": True,
+                            "description": "Text to analyze",
+                        }
+                    ],
+                    "system_prompt": "You are a sentiment analysis expert.",
+                    "user_prompt": "Analyze the sentiment of: {{ text }}",
+                }
+            ]
+        }
+    }
+
+
+class TemplateUpdateRequest(BaseModel):
+    """Request body for PUT /v1/templates/{id} (update template)."""
+
+    name: Optional[str] = Field(default=None, description="Display name")
+    description: Optional[str] = Field(default=None, description="Template description")
+    category: Optional[str] = Field(default=None, description="Template category")
+    recommended_model: Optional[str] = Field(
+        default=None, description="Recommended model"
+    )
+    version: Optional[str] = Field(default=None, description="Template version")
+    parameters: Optional[list[TemplateParameterInput]] = Field(
+        default=None, description="Template parameters"
+    )
+    system_prompt: Optional[str] = Field(default=None, description="System prompt")
+    user_prompt: Optional[str] = Field(default=None, description="User prompt")
+    example_usage: Optional[dict[str, Any]] = Field(
+        default=None, description="Example usage"
+    )
+
+
+class TemplateValidateRequest(BaseModel):
+    """Request body for POST /v1/templates/validate."""
+
+    system_prompt: str = Field(description="System prompt to validate")
+    user_prompt: str = Field(description="User prompt to validate")
+    parameters: list[TemplateParameterInput] = Field(
+        default_factory=list, description="Parameters to validate against"
+    )
+    test_values: Optional[dict[str, Any]] = Field(
+        default=None, description="Test values for rendering preview"
+    )
+
+
+class TemplateValidateResponse(BaseModel):
+    """Response body for POST /v1/templates/validate."""
+
+    valid: bool = Field(description="Whether the template is valid")
+    errors: list[str] = Field(default_factory=list, description="Validation errors")
+    warnings: list[str] = Field(default_factory=list, description="Validation warnings")
+    rendered_preview: Optional[dict[str, str]] = Field(
+        default=None,
+        description="Preview of rendered prompts (if test_values provided)",
+    )
+
+
+class TemplateCreateResponse(BaseModel):
+    """Response body for POST /v1/templates."""
+
+    success: bool = Field(description="Whether creation was successful")
+    template_id: str = Field(description="Created template ID")
+    message: str = Field(description="Status message")
+
+
+class TemplateDeleteResponse(BaseModel):
+    """Response body for DELETE /v1/templates/{id}."""
+
+    success: bool = Field(description="Whether deletion was successful")
+    template_id: str = Field(description="Deleted template ID")
+    message: str = Field(description="Status message")

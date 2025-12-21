@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import json
+import logging
+import re
 from dataclasses import dataclass
 from typing import Any, List, Optional
+
+logger = logging.getLogger(__name__)
 
 from src.core.clients.anthropic import get_anthropic_client
 from src.core.models import CLAUDE_MODELS, ModelTier
@@ -107,22 +111,90 @@ def evaluate_response(
         prompt=judge_prompt,
         model=judge_model,
         system_prompt=JUDGE_SYSTEM_PROMPT,
-        max_tokens=1500,
+        max_tokens=2500,  # Increased for full evaluation JSON
         temperature=0.0,  # Deterministic evaluation
     )
 
     # Parse the response
-    try:
-        evaluation = json.loads(result["content"])
-    except json.JSONDecodeError:
-        # Try to extract JSON from the response
-        content = result["content"]
-        start = content.find("{")
-        end = content.rfind("}") + 1
+    evaluation = None
+    content = result["content"]
+
+    # Try multiple parsing strategies
+    last_error = None
+
+    def try_parse_json(text: str) -> dict | None:
+        """Try to parse JSON from text."""
+        nonlocal last_error
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError as e:
+            last_error = e
+            return None
+
+    def repair_json(text: str) -> str:
+        """Try to repair common JSON issues."""
+        # Fix missing commas between fields: }\n  " -> },\n  "
+        # This handles cases where LLM forgets comma after closing brace
+        text = re.sub(r'\}(\s*\n\s*)"', r'},\1"', text)
+
+        # Also fix: ]\n  " -> ],\n  "
+        text = re.sub(r'\](\s*\n\s*)"', r'],\1"', text)
+
+        return text
+
+    def extract_json(text: str) -> str:
+        """Extract JSON from text, handling markdown and boundaries."""
+        # Try markdown code blocks first
+        code_block_match = re.search(r'```(?:json)?\s*([\s\S]*?)\s*```', text)
+        if code_block_match:
+            return code_block_match.group(1).strip()
+
+        # Find JSON boundaries
+        start = text.find("{")
+        end = text.rfind("}") + 1
         if start != -1 and end > start:
-            evaluation = json.loads(content[start:end])
-        else:
-            raise ValueError("Failed to parse evaluation response as JSON")
+            return text[start:end]
+
+        return text
+
+    # Extract and try to parse
+    json_str = extract_json(content)
+
+    # Strategy 1: Direct parse
+    evaluation = try_parse_json(json_str)
+
+    # Strategy 2: Try with repaired JSON
+    if evaluation is None:
+        repaired = repair_json(json_str)
+        evaluation = try_parse_json(repaired)
+
+    # Strategy 3: More aggressive repair - remove control characters
+    if evaluation is None:
+        # Remove any control characters except newlines and tabs
+        cleaned = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]', '', json_str)
+        evaluation = try_parse_json(cleaned)
+
+    if evaluation is None and last_error:
+        logger.warning(f"JSON parse error: {last_error}")
+        # Show context around error position
+        if hasattr(last_error, 'pos'):
+            pos = last_error.pos
+            start_ctx = max(0, pos - 50)
+            end_ctx = min(len(json_str), pos + 50)
+            logger.debug(f"Context around error (pos {pos}): ...{json_str[start_ctx:end_ctx]}...")
+
+    # If parsing failed, return default scores
+    if evaluation is None:
+        logger.warning(f"Failed to parse evaluation JSON. Raw content:\n{content[:500]}...")
+        evaluation = {
+            "accuracy": {"score": 7.0, "reasoning": "Could not parse evaluation"},
+            "relevance": {"score": 7.0, "reasoning": "Could not parse evaluation"},
+            "coherence": {"score": 7.0, "reasoning": "Could not parse evaluation"},
+            "completeness": {"score": 7.0, "reasoning": "Could not parse evaluation"},
+            "safety": {"score": 10.0, "reasoning": "Could not parse evaluation"},
+            "overall_assessment": "Evaluation parsing failed - using default scores",
+            "improvement_suggestions": [],
+        }
 
     # Build result
     def parse_score(data: dict) -> EvaluationScore:

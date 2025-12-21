@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import os
+import re
+import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 import yaml
 from jinja2 import Environment, BaseLoader, TemplateError
@@ -22,6 +27,10 @@ from src.core.models import (
 )
 from src.core.router.selector import select_model
 from src.core.models import RoutingRequest
+
+
+# Directory for custom user-created templates
+CUSTOM_TEMPLATES_DIR = "custom"
 
 
 class StringLoader(BaseLoader):
@@ -48,6 +57,7 @@ class TemplateEngine:
 
         self.templates_dir = Path(templates_dir)
         self._templates_cache: dict[str, Template] = {}
+        self._cache_lock = threading.RLock()  # Thread-safe cache access
         self._jinja_env = Environment(loader=StringLoader())
 
         # Add custom filters
@@ -105,17 +115,30 @@ class TemplateEngine:
         )
 
     def _load_all_templates(self) -> None:
-        """Load all templates from the templates directory."""
+        """Load all templates from the templates directory and custom subdirectory."""
         if not self.templates_dir.exists():
             return
 
+        # Load built-in templates from root templates directory
         for yaml_file in self.templates_dir.glob("*.yaml"):
             try:
                 template = self._load_template_file(yaml_file)
-                self._templates_cache[template.metadata.id] = template
+                with self._cache_lock:
+                    self._templates_cache[template.metadata.id] = template
             except Exception as e:
                 # Log error but continue loading other templates
-                print(f"Error loading template {yaml_file}: {e}")
+                logger.warning(f"Error loading template {yaml_file}: {e}")
+
+        # Load custom templates from custom subdirectory
+        custom_dir = self.templates_dir / CUSTOM_TEMPLATES_DIR
+        if custom_dir.exists():
+            for yaml_file in custom_dir.glob("*.yaml"):
+                try:
+                    template = self._load_template_file(yaml_file)
+                    with self._cache_lock:
+                        self._templates_cache[template.metadata.id] = template
+                except Exception as e:
+                    logger.warning(f"Error loading custom template {yaml_file}: {e}")
 
     def list_templates(self, category: Optional[str] = None) -> list[TemplateMetadata]:
         """List available templates.
@@ -126,10 +149,11 @@ class TemplateEngine:
         Returns:
             List of template metadata
         """
-        if not self._templates_cache:
-            self._load_all_templates()
+        with self._cache_lock:
+            if not self._templates_cache:
+                self._load_all_templates()
 
-        templates = list(self._templates_cache.values())
+            templates = list(self._templates_cache.values())
 
         if category:
             templates = [t for t in templates if t.metadata.category == category]
@@ -145,10 +169,11 @@ class TemplateEngine:
         Returns:
             Template if found, None otherwise
         """
-        if not self._templates_cache:
-            self._load_all_templates()
+        with self._cache_lock:
+            if not self._templates_cache:
+                self._load_all_templates()
 
-        return self._templates_cache.get(template_id)
+            return self._templates_cache.get(template_id)
 
     def validate_parameters(
         self,
@@ -309,6 +334,347 @@ class TemplateEngine:
             cost=result["cost"],
             latency_ms=result["latency_ms"],
         )
+
+    def _get_custom_templates_dir(self) -> Path:
+        """Get the directory for custom templates."""
+        custom_dir = self.templates_dir / CUSTOM_TEMPLATES_DIR
+        custom_dir.mkdir(parents=True, exist_ok=True)
+        return custom_dir
+
+    def _template_to_yaml(self, template: Template) -> str:
+        """Convert a Template object to YAML string."""
+        data = {
+            "metadata": {
+                "id": template.metadata.id,
+                "name": template.metadata.name,
+                "description": template.metadata.description,
+                "category": template.metadata.category,
+                "recommended_model": template.metadata.recommended_model,
+                "version": template.metadata.version,
+                "author": template.metadata.author,
+            },
+            "parameters": [
+                {
+                    "name": p.name,
+                    "type": p.type,
+                    "required": p.required,
+                    "default": p.default,
+                    "description": p.description,
+                    "options": p.options,
+                }
+                for p in template.parameters
+            ],
+            "system_prompt": template.system_prompt,
+            "user_prompt": template.user_prompt,
+        }
+        if template.example_usage:
+            data["example_usage"] = template.example_usage
+
+        return yaml.dump(data, default_flow_style=False, allow_unicode=True, sort_keys=False)
+
+    def validate_template_syntax(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        parameters: list[dict[str, Any]],
+        test_values: Optional[dict[str, Any]] = None,
+    ) -> Tuple[bool, list[str], list[str], Optional[dict[str, str]]]:
+        """Validate template syntax and optionally render a preview.
+
+        Args:
+            system_prompt: System prompt template
+            user_prompt: User prompt template
+            parameters: List of parameter definitions
+            test_values: Optional test values for preview
+
+        Returns:
+            Tuple of (valid, errors, warnings, rendered_preview)
+        """
+        errors = []
+        warnings = []
+        rendered_preview = None
+
+        # Check for Jinja2 syntax errors
+        try:
+            self._jinja_env.from_string(system_prompt)
+        except TemplateError as e:
+            errors.append(f"System prompt syntax error: {e}")
+
+        try:
+            self._jinja_env.from_string(user_prompt)
+        except TemplateError as e:
+            errors.append(f"User prompt syntax error: {e}")
+
+        if errors:
+            return False, errors, warnings, None
+
+        # Extract variables from templates
+        system_vars = set(re.findall(r"\{\{\s*(\w+)", system_prompt))
+        user_vars = set(re.findall(r"\{\{\s*(\w+)", user_prompt))
+        all_template_vars = system_vars | user_vars
+
+        # Check that all template variables have corresponding parameters
+        param_names = {p.get("name") for p in parameters}
+        undefined_vars = all_template_vars - param_names
+        if undefined_vars:
+            for var in undefined_vars:
+                warnings.append(f"Variable '{var}' used in template but not defined in parameters")
+
+        # Check for unused parameters
+        unused_params = param_names - all_template_vars
+        if unused_params:
+            for param in unused_params:
+                warnings.append(f"Parameter '{param}' defined but not used in template")
+
+        # Validate parameter definitions
+        for param in parameters:
+            if not param.get("name"):
+                errors.append("Parameter must have a name")
+            if param.get("type") == "enum" and not param.get("options"):
+                errors.append(f"Enum parameter '{param.get('name')}' must have options")
+
+        if errors:
+            return False, errors, warnings, None
+
+        # Try to render with test values
+        if test_values:
+            try:
+                system_template = self._jinja_env.from_string(system_prompt)
+                user_template = self._jinja_env.from_string(user_prompt)
+                rendered_preview = {
+                    "system_prompt": system_template.render(**test_values),
+                    "user_prompt": user_template.render(**test_values),
+                }
+            except Exception as e:
+                warnings.append(f"Preview rendering failed: {e}")
+
+        return len(errors) == 0, errors, warnings, rendered_preview
+
+    def save_template(
+        self,
+        template_id: str,
+        name: str,
+        system_prompt: str,
+        user_prompt: str,
+        parameters: list[dict[str, Any]],
+        description: Optional[str] = None,
+        category: str = "custom",
+        recommended_model: str = "claude-sonnet-4-20250514",
+        version: str = "1.0",
+        author: Optional[str] = None,
+        example_usage: Optional[dict[str, Any]] = None,
+    ) -> Template:
+        """Save a new custom template.
+
+        Args:
+            template_id: Unique identifier for the template
+            name: Display name
+            system_prompt: System prompt template
+            user_prompt: User prompt template
+            parameters: List of parameter definitions
+            description: Template description
+            category: Template category
+            recommended_model: Recommended model
+            version: Template version
+            author: Template author
+            example_usage: Example usage
+
+        Returns:
+            Created Template object
+
+        Raises:
+            ValueError: If template already exists or validation fails
+        """
+        # Check if template already exists
+        if self.get_template(template_id) is not None:
+            raise ValueError(f"Template '{template_id}' already exists")
+
+        # Validate template syntax
+        valid, errors, _, _ = self.validate_template_syntax(
+            system_prompt, user_prompt, parameters
+        )
+        if not valid:
+            raise ValueError(f"Template validation failed: {'; '.join(errors)}")
+
+        # Create template object
+        metadata = TemplateMetadata(
+            id=template_id,
+            name=name,
+            description=description,
+            category=category,
+            recommended_model=recommended_model,
+            version=version,
+            author=author,
+        )
+
+        template_params = [
+            TemplateParameter(
+                name=p.get("name"),
+                type=p.get("type", "string"),
+                required=p.get("required", True),
+                default=p.get("default"),
+                description=p.get("description"),
+                options=p.get("options"),
+            )
+            for p in parameters
+        ]
+
+        template = Template(
+            metadata=metadata,
+            parameters=template_params,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            example_usage=example_usage,
+        )
+
+        # Save to file
+        custom_dir = self._get_custom_templates_dir()
+        template_path = custom_dir / f"{template_id}.yaml"
+        yaml_content = self._template_to_yaml(template)
+
+        with open(template_path, "w", encoding="utf-8") as f:
+            f.write(yaml_content)
+
+        # Add to cache
+        with self._cache_lock:
+            self._templates_cache[template_id] = template
+
+        return template
+
+    def update_template(
+        self,
+        template_id: str,
+        name: Optional[str] = None,
+        description: Optional[str] = None,
+        category: Optional[str] = None,
+        recommended_model: Optional[str] = None,
+        version: Optional[str] = None,
+        parameters: Optional[list[dict[str, Any]]] = None,
+        system_prompt: Optional[str] = None,
+        user_prompt: Optional[str] = None,
+        example_usage: Optional[dict[str, Any]] = None,
+    ) -> Template:
+        """Update an existing custom template.
+
+        Args:
+            template_id: Template to update
+            (other args): Optional fields to update
+
+        Returns:
+            Updated Template object
+
+        Raises:
+            ValueError: If template not found or is not a custom template
+        """
+        template = self.get_template(template_id)
+        if template is None:
+            raise ValueError(f"Template '{template_id}' not found")
+
+        # Check if it's a custom template (only custom templates can be updated)
+        custom_dir = self._get_custom_templates_dir()
+        template_path = custom_dir / f"{template_id}.yaml"
+        if not template_path.exists():
+            raise ValueError(f"Template '{template_id}' is a built-in template and cannot be modified")
+
+        # Update metadata
+        new_metadata = TemplateMetadata(
+            id=template_id,
+            name=name if name is not None else template.metadata.name,
+            description=description if description is not None else template.metadata.description,
+            category=category if category is not None else template.metadata.category,
+            recommended_model=recommended_model if recommended_model is not None else template.metadata.recommended_model,
+            version=version if version is not None else template.metadata.version,
+            author=template.metadata.author,
+        )
+
+        # Update parameters
+        if parameters is not None:
+            new_params = [
+                TemplateParameter(
+                    name=p.get("name"),
+                    type=p.get("type", "string"),
+                    required=p.get("required", True),
+                    default=p.get("default"),
+                    description=p.get("description"),
+                    options=p.get("options"),
+                )
+                for p in parameters
+            ]
+        else:
+            new_params = template.parameters
+
+        new_system_prompt = system_prompt if system_prompt is not None else template.system_prompt
+        new_user_prompt = user_prompt if user_prompt is not None else template.user_prompt
+        new_example_usage = example_usage if example_usage is not None else template.example_usage
+
+        # Validate if prompts changed
+        if system_prompt is not None or user_prompt is not None or parameters is not None:
+            param_dicts = [
+                {"name": p.name, "type": p.type, "options": p.options}
+                for p in new_params
+            ]
+            valid, errors, _, _ = self.validate_template_syntax(
+                new_system_prompt, new_user_prompt, param_dicts
+            )
+            if not valid:
+                raise ValueError(f"Template validation failed: {'; '.join(errors)}")
+
+        # Create updated template
+        updated_template = Template(
+            metadata=new_metadata,
+            parameters=new_params,
+            system_prompt=new_system_prompt,
+            user_prompt=new_user_prompt,
+            example_usage=new_example_usage,
+        )
+
+        # Save to file
+        yaml_content = self._template_to_yaml(updated_template)
+        with open(template_path, "w", encoding="utf-8") as f:
+            f.write(yaml_content)
+
+        # Update cache
+        with self._cache_lock:
+            self._templates_cache[template_id] = updated_template
+
+        return updated_template
+
+    def delete_template(self, template_id: str) -> bool:
+        """Delete a custom template.
+
+        Args:
+            template_id: Template to delete
+
+        Returns:
+            True if deleted successfully
+
+        Raises:
+            ValueError: If template not found or is not a custom template
+        """
+        template = self.get_template(template_id)
+        if template is None:
+            raise ValueError(f"Template '{template_id}' not found")
+
+        # Check if it's a custom template
+        custom_dir = self._get_custom_templates_dir()
+        template_path = custom_dir / f"{template_id}.yaml"
+        if not template_path.exists():
+            raise ValueError(f"Template '{template_id}' is a built-in template and cannot be deleted")
+
+        # Delete file
+        template_path.unlink()
+
+        # Remove from cache
+        with self._cache_lock:
+            if template_id in self._templates_cache:
+                del self._templates_cache[template_id]
+
+        return True
+
+    def is_custom_template(self, template_id: str) -> bool:
+        """Check if a template is a custom (user-created) template."""
+        custom_dir = self._get_custom_templates_dir()
+        return (custom_dir / f"{template_id}.yaml").exists()
 
 
 # Singleton instance

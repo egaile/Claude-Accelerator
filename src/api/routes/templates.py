@@ -1,18 +1,29 @@
 """API routes for templates."""
 
+import uuid
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.orm import Session
 
 from src.api.schemas.templates import (
+    TemplateCreateRequest,
+    TemplateCreateResponse,
+    TemplateDeleteResponse,
     TemplateDetailResponse,
     TemplateExecuteRequest,
     TemplateExecuteResponse,
     TemplateListResponse,
     TemplateRenderRequest,
     TemplateRenderResponse,
+    TemplateUpdateRequest,
+    TemplateValidateRequest,
+    TemplateValidateResponse,
 )
+from src.core.models import UsageRecord
 from src.core.templates.engine import get_template_engine
+from src.db.models import get_db
+from src.db.repository import UsageRepository
 
 router = APIRouter(prefix="/v1/templates", tags=["templates"])
 
@@ -114,6 +125,7 @@ async def render_template(
 async def execute_template(
     template_id: str,
     request: TemplateExecuteRequest,
+    db: Session = Depends(get_db),
 ) -> TemplateExecuteResponse:
     """Execute a template with parameters."""
     try:
@@ -135,6 +147,23 @@ async def execute_template(
             temperature=request.temperature,
         )
 
+        # Record usage for metrics tracking
+        usage_record = UsageRecord(
+            request_id=str(uuid.uuid4()),
+            model=result.model_used,
+            template_id=template_id,
+            task_type=result.routing_decision.task_type if result.routing_decision else None,
+            input_tokens=result.usage.input_tokens,
+            output_tokens=result.usage.output_tokens,
+            latency_ms=result.latency_ms,
+            input_cost=result.cost.input_cost,
+            output_cost=result.cost.output_cost,
+            total_cost=result.cost.total_cost,
+            complexity_score=result.routing_decision.complexity_score if result.routing_decision else None,
+        )
+        repo = UsageRepository(db)
+        repo.create(usage_record)
+
         return TemplateExecuteResponse(
             content=result.content,
             template_id=template_id,
@@ -147,6 +176,173 @@ async def execute_template(
             latency_ms=result.latency_ms,
         )
     except ValueError as e:
+        db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
+        db.rollback()
         raise HTTPException(status_code=500, detail=f"Failed to execute template: {str(e)}")
+
+
+@router.post(
+    "/validate",
+    response_model=TemplateValidateResponse,
+    summary="Validate template syntax",
+    description="Validate template prompts and parameters without saving. Useful for live validation in template builders.",
+)
+async def validate_template(
+    request: TemplateValidateRequest,
+) -> TemplateValidateResponse:
+    """Validate template syntax without saving."""
+    try:
+        engine = get_template_engine()
+
+        # Convert parameters to dict format
+        params = [
+            {
+                "name": p.name,
+                "type": p.type,
+                "required": p.required,
+                "default": p.default,
+                "description": p.description,
+                "options": p.options,
+            }
+            for p in request.parameters
+        ]
+
+        valid, errors, warnings, rendered_preview = engine.validate_template_syntax(
+            system_prompt=request.system_prompt,
+            user_prompt=request.user_prompt,
+            parameters=params,
+            test_values=request.test_values,
+        )
+
+        return TemplateValidateResponse(
+            valid=valid,
+            errors=errors,
+            warnings=warnings,
+            rendered_preview=rendered_preview,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Validation error: {str(e)}")
+
+
+@router.post(
+    "",
+    response_model=TemplateCreateResponse,
+    summary="Create a new template",
+    description="Create a new custom template. Custom templates are stored separately from built-in templates.",
+)
+async def create_template(
+    request: TemplateCreateRequest,
+) -> TemplateCreateResponse:
+    """Create a new custom template."""
+    try:
+        engine = get_template_engine()
+
+        # Convert parameters to dict format
+        params = [
+            {
+                "name": p.name,
+                "type": p.type,
+                "required": p.required,
+                "default": p.default,
+                "description": p.description,
+                "options": p.options,
+            }
+            for p in request.parameters
+        ]
+
+        engine.save_template(
+            template_id=request.id,
+            name=request.name,
+            description=request.description,
+            category=request.category,
+            recommended_model=request.recommended_model,
+            version=request.version,
+            parameters=params,
+            system_prompt=request.system_prompt,
+            user_prompt=request.user_prompt,
+            example_usage=request.example_usage,
+        )
+
+        return TemplateCreateResponse(
+            success=True,
+            template_id=request.id,
+            message=f"Template '{request.id}' created successfully",
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to create template: {str(e)}")
+
+
+@router.put(
+    "/{template_id}",
+    response_model=TemplateDetailResponse,
+    summary="Update a template",
+    description="Update an existing custom template. Built-in templates cannot be modified.",
+)
+async def update_template(
+    template_id: str,
+    request: TemplateUpdateRequest,
+) -> TemplateDetailResponse:
+    """Update an existing custom template."""
+    try:
+        engine = get_template_engine()
+
+        # Convert parameters to dict format if provided
+        params = None
+        if request.parameters is not None:
+            params = [
+                {
+                    "name": p.name,
+                    "type": p.type,
+                    "required": p.required,
+                    "default": p.default,
+                    "description": p.description,
+                    "options": p.options,
+                }
+                for p in request.parameters
+            ]
+
+        updated = engine.update_template(
+            template_id=template_id,
+            name=request.name,
+            description=request.description,
+            category=request.category,
+            recommended_model=request.recommended_model,
+            version=request.version,
+            parameters=params,
+            system_prompt=request.system_prompt,
+            user_prompt=request.user_prompt,
+            example_usage=request.example_usage,
+        )
+
+        return TemplateDetailResponse.from_template(updated)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to update template: {str(e)}")
+
+
+@router.delete(
+    "/{template_id}",
+    response_model=TemplateDeleteResponse,
+    summary="Delete a template",
+    description="Delete a custom template. Built-in templates cannot be deleted.",
+)
+async def delete_template(template_id: str) -> TemplateDeleteResponse:
+    """Delete a custom template."""
+    try:
+        engine = get_template_engine()
+        engine.delete_template(template_id)
+
+        return TemplateDeleteResponse(
+            success=True,
+            template_id=template_id,
+            message=f"Template '{template_id}' deleted successfully",
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to delete template: {str(e)}")

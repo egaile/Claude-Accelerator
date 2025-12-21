@@ -1,13 +1,21 @@
 """API routes for evaluation and comparison."""
 
+import logging
+import traceback
+import uuid
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+logger = logging.getLogger(__name__)
 
 from src.core.evaluation.comparator import compare_models, compare_prompts
 from src.core.evaluation.judge import evaluate_response
-from src.core.models import CLAUDE_MODELS, ModelTier
+from src.core.models import CLAUDE_MODELS, ModelTier, UsageRecord
+from src.db.models import get_db
+from src.db.repository import UsageRepository
 
 router = APIRouter(prefix="/v1/evaluate", tags=["evaluation"])
 
@@ -58,14 +66,31 @@ class ModelCompareRequest(BaseModel):
     evaluate: bool = Field(default=True, description="Whether to evaluate with LLM-as-judge")
 
 
+class CostEstimateDetail(BaseModel):
+    """Cost breakdown detail."""
+
+    input_cost: float
+    output_cost: float
+    total_cost: float
+    currency: str = "USD"
+
+
+class TokenUsageDetail(BaseModel):
+    """Token usage detail."""
+
+    input_tokens: int
+    output_tokens: int
+    total_tokens: int
+
+
 class ModelResponseDetail(BaseModel):
     """Details for a single model's response."""
 
     model: str
     content: str
     latency_ms: int
-    cost: float
-    tokens: int
+    cost: CostEstimateDetail
+    usage: TokenUsageDetail
     evaluation_score: Optional[float] = None
     evaluation_assessment: Optional[str] = None
 
@@ -164,8 +189,24 @@ async def evaluate_single(request: EvaluateRequest) -> EvaluateResponse:
     summary="Compare models",
     description="Compare responses from multiple Claude models on the same prompt.",
 )
-async def compare_models_endpoint(request: ModelCompareRequest) -> ModelCompareResponse:
+async def compare_models_endpoint(
+    request: ModelCompareRequest,
+    db: Session = Depends(get_db),
+) -> ModelCompareResponse:
     """Compare multiple models."""
+    # Validate model names if provided
+    if request.models is not None:
+        if len(request.models) == 0:
+            raise HTTPException(status_code=400, detail="models list cannot be empty")
+
+        valid_models = set(CLAUDE_MODELS.values())
+        for model in request.models:
+            if model not in valid_models:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Invalid model: {model}. Valid models: {list(valid_models)}"
+                )
+
     try:
         result = await compare_models(
             prompt=request.prompt,
@@ -177,18 +218,41 @@ async def compare_models_endpoint(request: ModelCompareRequest) -> ModelCompareR
         )
 
         responses = []
+        repo = UsageRepository(db)
         for r in result.responses:
             responses.append(
                 ModelResponseDetail(
                     model=r.model,
                     content=r.content,
                     latency_ms=r.latency_ms,
-                    cost=r.cost.total_cost,
-                    tokens=r.usage.total_tokens,
+                    cost=CostEstimateDetail(
+                        input_cost=r.cost.input_cost,
+                        output_cost=r.cost.output_cost,
+                        total_cost=r.cost.total_cost,
+                        currency=r.cost.currency,
+                    ),
+                    usage=TokenUsageDetail(
+                        input_tokens=r.usage.input_tokens,
+                        output_tokens=r.usage.output_tokens,
+                        total_tokens=r.usage.total_tokens,
+                    ),
                     evaluation_score=r.evaluation.overall_score if r.evaluation else None,
                     evaluation_assessment=r.evaluation.overall_assessment if r.evaluation else None,
                 )
             )
+            # Record usage metrics to database
+            usage_record = UsageRecord(
+                request_id=str(uuid.uuid4()),
+                model=r.model,
+                task_type=None,  # Model comparison, not a specific task type
+                input_tokens=r.usage.input_tokens,
+                output_tokens=r.usage.output_tokens,
+                latency_ms=r.latency_ms,
+                input_cost=r.cost.input_cost,
+                output_cost=r.cost.output_cost,
+                total_cost=r.cost.total_cost,
+            )
+            repo.create(usage_record)
 
         return ModelCompareResponse(
             prompt=result.prompt,
@@ -198,6 +262,8 @@ async def compare_models_endpoint(request: ModelCompareRequest) -> ModelCompareR
             comparison_summary=result.comparison_summary,
         )
     except Exception as e:
+        db.rollback()
+        logger.error(f"Model comparison error: {traceback.format_exc()}")
         raise HTTPException(status_code=500, detail=f"Model comparison failed: {str(e)}")
 
 

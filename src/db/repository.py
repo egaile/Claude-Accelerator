@@ -108,14 +108,17 @@ class UsageRepository:
         breakdown_by: str = "model",
     ) -> list[dict[str, Any]]:
         """Get cost breakdown by model, task_type, or template."""
+        # Whitelist allowed values to prevent injection
+        allowed_breakdowns = {"model", "task_type", "template"}
+        if breakdown_by not in allowed_breakdowns:
+            raise ValueError(f"Invalid breakdown_by: {breakdown_by}. Must be one of {allowed_breakdowns}")
+
         if breakdown_by == "model":
             group_column = UsageRecordDB.model
         elif breakdown_by == "task_type":
             group_column = UsageRecordDB.task_type
-        elif breakdown_by == "template":
+        else:  # template
             group_column = UsageRecordDB.template_id
-        else:
-            group_column = UsageRecordDB.model
 
         query = self.db.query(
             group_column.label("category"),

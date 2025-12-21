@@ -2,6 +2,7 @@
 
 import logging
 import time
+import uuid
 from contextlib import asynccontextmanager
 from typing import Callable
 
@@ -10,7 +11,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from src.api.routes import completion, evaluation, health, routing, templates, usage
+from src.api.routes import completion, evaluation, files, health, routing, templates, usage
 from src.config import get_settings
 from src.db.models import init_db
 
@@ -115,8 +116,8 @@ def create_app() -> FastAPI:
         """Log all requests with timing."""
         start_time = time.perf_counter()
 
-        # Generate request ID
-        request_id = request.headers.get("X-Request-ID", f"req_{int(time.time() * 1000)}")
+        # Generate request ID (use provided or generate UUID)
+        request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
 
         # Log request
         logger.info(
@@ -185,6 +186,7 @@ def create_app() -> FastAPI:
     app.include_router(templates.router)
     app.include_router(usage.router)
     app.include_router(evaluation.router)
+    app.include_router(files.router)
 
     return app
 
